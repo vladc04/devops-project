@@ -28,6 +28,11 @@ jobs:
           cd frontend
           npm install
 
+      - name: Run ESLint
+        run: |
+          cd frontend
+          npx eslint src
+          
       - name: Run frontend tests
         run: |
           cd frontend
