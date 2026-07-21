@@ -1,0 +1,86 @@
+services:
+  frontend-blue:
+    image: ghcr.io/vladc04/task-manager-frontend:latest
+    container_name: frontend-blue
+    ports:
+      - "3001:3000"
+    depends_on:
+      - backend-blue
+    networks:
+      - app-network
+
+  backend-blue:
+    image: ghcr.io/vladc04/task-manager-backend:latest
+    container_name: backend-blue
+    ports:
+      - "5001:5000"
+    environment:
+      - DB_HOST=db
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+      - DB_NAME=taskdb
+      - DB_PORT=5432
+    depends_on:
+      - db
+    networks:
+      - app-network
+
+  frontend-green:
+    image: ghcr.io/vladc04/task-manager-frontend:latest
+    container_name: frontend-green
+    ports:
+      - "3002:3000"
+    depends_on:
+      - backend-green
+    networks:
+      - app-network
+
+  backend-green:
+    image: ghcr.io/vladc04/task-manager-backend:latest
+    container_name: backend-green
+    ports:
+      - "5002:5000"
+    environment:
+      - DB_HOST=db
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+      - DB_NAME=taskdb
+      - DB_PORT=5432
+    depends_on:
+      - db
+    networks:
+      - app-network
+
+  db:
+    image: postgres:15
+    container_name: postgres-db
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: taskdb
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - app-network
+
+  nginx:
+    image: nginx:latest
+    container_name: nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/active.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - frontend-blue
+      - backend-blue
+      - frontend-green
+      - backend-green
+    networks:
+      - app-network
+
+volumes:
+  postgres-data:
+
+networks:
+  app-network:

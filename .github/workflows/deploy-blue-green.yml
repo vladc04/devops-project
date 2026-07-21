@@ -1,0 +1,111 @@
+name: Production Blue-Green Deployment
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Deploy inactive environment and switch traffic
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/ec2_key
+          chmod 600 ~/.ssh/ec2_key
+
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" 'bash -s' <<'REMOTE'
+            set -euo pipefail
+
+            cd /home/ubuntu/devops-project
+
+            if grep -q "frontend-blue" nginx/active.conf; then
+              ACTIVE="blue"
+              TARGET="green"
+              FRONTEND_PORT="3002"
+              BACKEND_PORT="5002"
+            else
+              ACTIVE="green"
+              TARGET="blue"
+              FRONTEND_PORT="3001"
+              BACKEND_PORT="5001"
+            fi
+
+            echo "Active environment: $ACTIVE"
+            echo "Deploying inactive environment: $TARGET"
+
+            docker compose -f docker-compose.bluegreen.yml pull \
+              "frontend-$TARGET" "backend-$TARGET"
+
+            docker compose -f docker-compose.bluegreen.yml up -d \
+              --no-deps "backend-$TARGET" "frontend-$TARGET"
+
+            echo "Waiting for backend health check..."
+            for attempt in $(seq 1 20); do
+              if curl -fsS "http://localhost:$BACKEND_PORT/tasks" >/dev/null; then
+                echo "Backend is healthy."
+                break
+              fi
+
+              if [ "$attempt" -eq 20 ]; then
+                echo "Backend health check failed."
+                exit 1
+              fi
+
+              sleep 3
+            done
+
+            echo "Waiting for frontend health check..."
+            for attempt in $(seq 1 20); do
+              if curl -fsS "http://localhost:$FRONTEND_PORT" >/dev/null; then
+                echo "Frontend is healthy."
+                break
+              fi
+
+              if [ "$attempt" -eq 20 ]; then
+                echo "Frontend health check failed."
+                exit 1
+              fi
+
+              sleep 3
+            done
+
+            cp nginx/active.conf nginx/active.conf.backup
+
+            printf '%s\n' \
+              'events {}' \
+              '' \
+              'http {' \
+              '    server {' \
+              '        listen 80;' \
+              '' \
+              '        location / {' \
+              "            proxy_pass http://frontend-$TARGET:3000;" \
+              '        }' \
+              '' \
+              '        location /api/ {' \
+              "            proxy_pass http://backend-$TARGET:5000/;" \
+              '        }' \
+              '    }' \
+              '}' > nginx/active.conf
+
+            if ! docker exec nginx nginx -t; then
+              mv nginx/active.conf.backup nginx/active.conf
+              echo "Invalid Nginx configuration. Previous configuration restored."
+              exit 1
+            fi
+
+            docker exec nginx nginx -s reload
+            rm -f nginx/active.conf.backup
+
+            echo "Traffic switched successfully: $ACTIVE -> $TARGET"
+          REMOTE
