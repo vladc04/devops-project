@@ -8,56 +8,54 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+
 jobs:
-  build:
+  build-and-test:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18'
-
-      - name: Install backend dependencies
+      - name: Prepare test environment
         run: |
-          cd backend
-          npm install
+          cp .env.example .env
+          sed -i "s/^DB_PASSWORD=.*/DB_PASSWORD=$(openssl rand -hex 24)/" .env
+          chmod 600 .env
 
-      - name: Install frontend dependencies
-        run: |
-          cd frontend
-          npm install
+      - name: Build Docker images
+        run: docker compose -p devops-project build
 
-      - name: Build frontend
-        run: |
-          cd frontend
-          npm run build
+      - name: Start application
+        run: docker compose -p devops-project up -d --wait
 
-      - name: Build backend Docker image
-        run: docker build -t task-manager-backend:ci ./backend
+      - name: Run smoke tests
+        run: ./scripts/smoke-test.sh
 
-      - name: Build frontend Docker image
-        run: docker build -t task-manager-frontend:ci ./frontend
-
-      - name: Log in to GitHub Container Registry
+      - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tag backend image
-        run: docker tag task-manager-backend:ci ghcr.io/${{ github.repository_owner }}/task-manager-backend:latest
+      - name: Tag and publish images
+        run: |
+          for SERVICE in backend frontend; do
+            IMAGE="ghcr.io/${{ github.repository_owner }}/task-manager-$SERVICE"
 
-      - name: Tag frontend image
-        run: docker tag task-manager-frontend:ci ghcr.io/${{ github.repository_owner }}/task-manager-frontend:latest
+            docker tag "devops-project-$SERVICE:latest" "$IMAGE:latest"
+            docker tag "devops-project-$SERVICE:latest" "$IMAGE:${{ github.sha }}"
 
-      - name: Push backend image
-        run: docker push ghcr.io/${{ github.repository_owner }}/task-manager-backend:latest
+            docker push "$IMAGE:${{ github.sha }}"
+            docker push "$IMAGE:latest"
+          done
 
-      - name: Push frontend image
-        run: docker push ghcr.io/${{ github.repository_owner }}/task-manager-frontend:latest
-        
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose -p devops-project logs --tail=100
+
+      - name: Clean up
+        if: always()
+        run: docker compose -p devops-project down -v

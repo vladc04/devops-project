@@ -1,25 +1,13 @@
-#STAGE-1 ( Image source )
-
-FROM node:18-alpine
-
-#STAGE-2 ( Working directory )
+FROM node:22-alpine
 
 WORKDIR /app
 
-#STAGE-3 ( Copying files )
+COPY package*.json ./
+
+RUN npm ci --omit=dev
 
 COPY . .
 
-#STAGE-4 ( Installing dependencies )
-
-RUN npm install
-
-#STAGE-5 ( Exposing port )
-
 EXPOSE 5000
 
-#STAGE-6 ( Running the app )
-
 CMD ["node", "server.js"]
-
-
