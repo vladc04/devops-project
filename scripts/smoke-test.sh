@@ -15,7 +15,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[1/6] Checking frontend..."
-curl -fsS "$BASE_URL/" >/dev/null
+curl -fsS --retry 20 --retry-delay 3 --retry-all-errors --max-time 10 "$BASE_URL/" >/dev/null
 
 echo "[2/6] Checking API readiness..."
 curl -fsS --retry 20 --retry-delay 3 \
