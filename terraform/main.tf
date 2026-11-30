@@ -79,6 +79,7 @@ resource "aws_instance" "devops" {
   key_name                    = aws_key_pair.devops.key_name
   vpc_security_group_ids      = [aws_security_group.devops.id]
   associate_public_ip_address = true
+  iam_instance_profile        = aws_iam_instance_profile.ec2_ssm.name
   user_data                   = file("${path.module}/user-data.sh")
 
   root_block_device {
