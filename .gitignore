@@ -19,3 +19,6 @@ frontend/build/
 
 # Test coverage reports
 coverage/
+
+# Blue/Green runtime state
+runtime/

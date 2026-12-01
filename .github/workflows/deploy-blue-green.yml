@@ -2,110 +2,134 @@ name: Production Blue-Green Deployment
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: "Production operation"
+        required: true
+        type: choice
+        options:
+          - deploy
+          - rollback
+        default: deploy
+
+      image_sha:
+        description: "Commit SHA validated on STAGE (required for deploy)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: prod-deployment
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  deploy-prod:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: production
+    environment: prod
+    timeout-minutes: 45
 
     steps:
-      - name: Deploy inactive environment and switch traffic
+      - name: Validate deployment SHA
+        if: inputs.action == 'deploy'
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_KEY }}
-          EC2_HOST: ${{ secrets.EC2_HOST }}
-          EC2_USER: ${{ secrets.EC2_USER }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_SHA: ${{ inputs.image_sha }}
         run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
+          set -euo pipefail
 
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/ec2_key
-          chmod 600 ~/.ssh/ec2_key
+          if [[ ! "$IMAGE_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "ERROR: A valid commit SHA is required."
+            exit 1
+          fi
 
-          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+          RUN_ID=$(gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            -f branch=main \
+            -f head_sha="$IMAGE_SHA" \
+            -f status=success \
+            --jq '.workflow_runs[0].id // empty')
 
-          ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" 'bash -s' <<'REMOTE'
-            set -euo pipefail
+          if [[ -z "$RUN_ID" ]]; then
+            echo "ERROR: SHA has not passed Pipeline 2 on main."
+            exit 1
+          fi
 
-            cd /home/ubuntu/devops-project
+          echo "SUCCESS: Pipeline 2 validation confirmed."
+          echo "Validated SHA: $IMAGE_SHA"
+          echo "Successful CI run: $RUN_ID"
 
-            if grep -q "frontend-blue" nginx/active.conf; then
-              ACTIVE="blue"
-              TARGET="green"
-              FRONTEND_PORT="3002"
-              BACKEND_PORT="5002"
-            else
-              ACTIVE="green"
-              TARGET="blue"
-              FRONTEND_PORT="3001"
-              BACKEND_PORT="5001"
-            fi
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
-            echo "Active environment: $ACTIVE"
-            echo "Deploying inactive environment: $TARGET"
+      - name: Execute production operation via SSM
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          OPERATION: ${{ inputs.action }}
+          IMAGE_SHA: ${{ inputs.image_sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
 
-            docker compose -f docker-compose.bluegreen.yml pull \
-              "frontend-$TARGET" "backend-$TARGET"
+          if [[ "$OPERATION" == "deploy" ]]; then
+            SCRIPT_COMMAND="sudo -H -u ubuntu bash /home/ubuntu/devops-project/scripts/deploy-prod.sh $IMAGE_SHA"
+          elif [[ "$OPERATION" == "rollback" ]]; then
+            SCRIPT_COMMAND="sudo -H -u ubuntu bash /home/ubuntu/devops-project/scripts/rollback-prod.sh"
+          else
+            echo "ERROR: Invalid operation."
+            exit 1
+          fi
 
-            docker compose -f docker-compose.bluegreen.yml up -d \
-              --no-deps "backend-$TARGET" "frontend-$TARGET"
+          PARAMETERS=$(jq -n \
+            --arg sha "$WORKFLOW_SHA" \
+            --arg operation "$SCRIPT_COMMAND" '{
+              commands: [
+                "set -e",
+                "sudo -H -u ubuntu git -C /home/ubuntu/devops-project fetch origin main",
+                ("sudo -H -u ubuntu git -C /home/ubuntu/devops-project checkout --detach " + $sha),
+                $operation
+              ],
+              executionTimeout: ["1800"]
+            }')
 
-            echo "Waiting for backend health check..."
-            for attempt in $(seq 1 20); do
-              if curl -fsS "http://localhost:$BACKEND_PORT/tasks" >/dev/null; then
-                echo "Backend is healthy."
-                break
-              fi
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters "$PARAMETERS" \
+            --query "Command.CommandId" \
+            --output text)
 
-              if [ "$attempt" -eq 20 ]; then
-                echo "Backend health check failed."
-                exit 1
-              fi
+          echo "SSM Command ID: $COMMAND_ID"
 
-              sleep 3
-            done
+          for attempt in $(seq 1 400); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --query Status \
+              --output text 2>/dev/null) || STATUS="Pending"
 
-            echo "Waiting for frontend health check..."
-            for attempt in $(seq 1 20); do
-              if curl -fsS "http://localhost:$FRONTEND_PORT" >/dev/null; then
-                echo "Frontend is healthy."
-                break
-              fi
+            echo "Production operation status: $STATUS"
 
-              if [ "$attempt" -eq 20 ]; then
-                echo "Frontend health check failed."
-                exit 1
-              fi
+            case "$STATUS" in
+              Success|Failed|Cancelled|TimedOut)
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$INSTANCE_ID"
 
-              sleep 3
-            done
+                test "$STATUS" = "Success"
+                exit $?
+                ;;
+            esac
 
-            cp nginx/active.conf nginx/active.conf.backup
+            sleep 5
+          done
 
-            printf '%s\n' \
-              'events {}' \
-              '' \
-              'http {' \
-              '    server {' \
-              '        listen 80;' \
-              '' \
-              '        location / {' \
-              "            proxy_pass http://frontend-$TARGET:3000;" \
-              '        }' \
-              '' \
-              '        location /api/ {' \
-              "            proxy_pass http://backend-$TARGET:5000/;" \
-              '        }' \
-              '    }' \
-              '}' > nginx/active.conf
-
-            if ! docker exec nginx nginx -t; then
-              mv nginx/active.conf.backup nginx/active.conf
-              echo "Invalid Nginx configuration. Previous configuration restored."
-              exit 1
-            fi
-
-            docker exec nginx nginx -s reload
-            rm -f nginx/active.conf.backup
-
-            echo "Traffic switched successfully: $ACTIVE -> $TARGET"
-          REMOTE
+          echo "ERROR: Production status check timed out."
+          exit 1
