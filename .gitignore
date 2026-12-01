@@ -8,3 +8,12 @@
 *.tfvars
 *.tfplan
 crash.log
+
+# Node.js dependencies
+node_modules/
+
+# Frontend build artifacts
+frontend/build/
+
+# Test coverage reports
+coverage/
