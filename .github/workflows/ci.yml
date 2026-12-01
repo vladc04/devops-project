@@ -129,3 +129,24 @@ jobs:
 
           echo "Deployment status check timed out"
           exit 1
+      - name: Checkout repository for E2E tests
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install E2E dependencies
+        working-directory: e2e
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: e2e
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests against STAGE
+        working-directory: e2e
+        env:
+          BASE_URL: ${{ vars.STAGE_URL }}
+        run: npm test
