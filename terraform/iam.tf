@@ -84,3 +84,50 @@ resource "aws_iam_role_policy" "github_ssm_deploy" {
     ]
   })
 }
+resource "aws_iam_role" "github_actions_prod" {
+  name        = "DevOps-GitHub-Actions-PROD-Role"
+  description = "Allows GitHub Actions to deploy to PROD using OIDC and AWS Systems Manager."
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Federated = aws_iam_openid_connect_provider.github.arn
+      }
+      Action = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:vladc04/devops-project:environment:prod"
+        }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "github_ssm_deploy_prod" {
+  name = "DevOps-SSM-PROD-Deploy-Policy"
+  role = aws_iam_role.github_actions_prod.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "AllowProdDeployment"
+        Effect = "Allow"
+        Action = "ssm:SendCommand"
+        Resource = [
+          "arn:aws:ssm:eu-central-1::document/AWS-RunShellScript",
+          aws_instance.prod.arn
+        ]
+      },
+      {
+        Sid      = "AllowCommandStatus"
+        Effect   = "Allow"
+        Action   = "ssm:GetCommandInvocation"
+        Resource = "*"
+      }
+    ]
+  })
+}
