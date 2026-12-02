@@ -10,6 +10,11 @@ test('Create, persist and delete a task', async ({ page }) => {
         page.getByRole('heading', { name: /Task Manager/ })
     ).toBeVisible();
 
+    // Verify the new application subtitle
+    await expect(
+        page.getByText('Organize your tasks. Simplify your workflow.', { exact: true })
+    ).toBeVisible();
+
     // Create a new task
     await page.getByPlaceholder('Enter a new task...').fill(taskTitle);
     await page.getByRole('button', { name: 'Add Task' }).click();
