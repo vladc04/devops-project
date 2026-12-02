@@ -30,6 +30,13 @@ body {
 h1 {
     text-align: center;
     color: #333;
+    margin-bottom: 8px;
+}
+
+.app-subtitle {
+    text-align: center;
+    color: #666;
+    font-size: 15px;
     margin-bottom: 30px;
 }
 

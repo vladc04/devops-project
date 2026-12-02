@@ -59,6 +59,7 @@ function App() {
         <div className="App">
             <div className="container">
                 <h1>📝 Task Manager</h1>
+                <p className="app-subtitle">Organize your tasks. Simplify your workflow.</p>
 
                 <div className="input-section">
                     <input
