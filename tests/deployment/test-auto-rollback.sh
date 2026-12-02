@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCENARIO="${1:-pre-switch}"
+
+case "$SCENARIO" in
+    pre-switch|post-switch) ;;
+    *) echo "ERROR: Invalid test scenario."; exit 1 ;;
+esac
+
+export SCENARIO
+
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TEST_DIR="$(mktemp -d)"
 
@@ -56,7 +65,8 @@ set -euo pipefail
 
 BASE_URL="$1"
 
-if [[ "$BASE_URL" == "http://127.0.0.1:8082" ]] &&
+if [[ "$SCENARIO" == "pre-switch" ]] &&
+   [[ "$BASE_URL" == "http://127.0.0.1:8082" ]] &&
    [[ ! -f runtime/failure-injected ]]; then
 
     touch runtime/failure-injected
@@ -67,6 +77,26 @@ fi
 echo "MOCK: Smoke test passed for $BASE_URL"
 EOF
 
+# Mock production HTTP health checks
+cat > "$TEST_DIR/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$SCENARIO" == "post-switch" ]] &&
+   grep -Fq 'frontend-green:3000' runtime/nginx/active.conf &&
+   grep -Fq 'backend-green:5000' runtime/nginx/active.conf; then
+
+    touch runtime/failure-injected
+    echo "MOCK: Simulated post-switch HTTP failure." >&2
+    exit 22
+fi
+
+echo "ERROR: Unexpected curl invocation." >&2
+exit 1
+EOF
+
+chmod +x "$TEST_DIR/bin/curl"
+
 chmod +x "$TEST_DIR/bin/docker"
 chmod +x "$TEST_DIR/scripts/smoke-test.sh"
 
@@ -75,7 +105,7 @@ export TEST_LOG="$TEST_DIR/docker.log"
 
 echo "=== Automated Rollback Test ==="
 echo "Initial active environment: blue"
-echo "Injecting failure into inactive Green environment..."
+echo "Failure scenario: $SCENARIO"
 
 EXIT_CODE=0
 
@@ -91,7 +121,14 @@ test "$EXIT_CODE" -eq 1
 echo "[PASS] Deployment returned expected failure code."
 
 test -f "$TEST_DIR/runtime/failure-injected"
-echo "[PASS] Controlled smoke test failure was triggered."
+echo "[PASS] Controlled failure was triggered."
+
+if [[ "$SCENARIO" == "post-switch" ]]; then
+    grep -Fq "Starting 10-minute post-switch monitoring..." "$TEST_DIR/deployment.log"
+    grep -Fq "MOCK: Simulated post-switch HTTP failure." "$TEST_DIR/deployment.log"
+    grep -Fq "ERROR: Production health check failed." "$TEST_DIR/deployment.log"
+    echo "[PASS] Failure detected after traffic switching."
+fi
 
 grep -Fq "SUCCESS: Previous deployment restored." \
     "$TEST_DIR/deployment.log"

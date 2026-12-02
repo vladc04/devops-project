@@ -63,6 +63,39 @@ switch_traffic() {
         compose exec -T nginx nginx -s reload
 }
 
+monitor_production() {
+    local deadline=$((SECONDS + 600))
+    local remaining
+
+    echo "Starting 10-minute post-switch monitoring..."
+
+    while true; do
+        if ! curl -fsS --max-time 10 http://127.0.0.1/ >/dev/null ||
+           ! curl -fsS --max-time 10 http://127.0.0.1/api/tasks |
+               jq -e 'type == "array"' >/dev/null; then
+            echo "ERROR: Production health check failed."
+            return 1
+        fi
+
+        echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') - Health check passed."
+
+        remaining=$((deadline - SECONDS))
+
+        if (( remaining <= 0 )); then
+            break
+        fi
+
+        if (( remaining > 60 )); then
+            sleep 60
+        else
+            sleep "$remaining"
+        fi
+    done
+
+    echo "SUCCESS: Post-switch monitoring completed."
+    return 0
+}
+
 # Initial deployment
 if [[ ! -f "$STATE_FILE" ]]; then
     echo "Initializing Blue/Green environment..."
@@ -200,6 +233,10 @@ fi
 echo "Validating production endpoint..."
 
 if ! ./scripts/smoke-test.sh http://127.0.0.1; then
+    deployment_failed
+fi
+
+if ! monitor_production; then
     deployment_failed
 fi
 
